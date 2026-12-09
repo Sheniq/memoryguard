@@ -12,9 +12,11 @@ namespace MemoryGuard
         private static readonly Dictionary<string, string> DescCache =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>是否在列表里显示 Windows 进程（像任务管理器那样）。只显示，不限制。</summary>
-        public static bool ShowSystemProcesses = true;
-
+        /// <summary>
+        /// 只统计没有可见窗口的后台进程。
+        /// 有窗口的进程属于「应用」，跟游戏抢不到资源，也没必要在列表里占一行；
+        /// 系统进程既不显示也不限制，判断交给 ProtectedProcesses。
+        /// </summary>
         public static List<ProcGroup> Scan()
         {
             List<ProcGroup> result = new List<ProcGroup>();
@@ -33,17 +35,18 @@ namespace MemoryGuard
 
                         string key = name.ToLowerInvariant();
 
-                        // 系统进程也显示出来（像任务管理器那样分到「Windows 进程」），
-                        // 但标记为不可限制，绝不施加任何压缩或降级。
-                        bool sys = ProtectedProcesses.IsSystemProcess(key, p);
-                        if (sys && !ShowSystemProcesses) continue;
+                        int pid = 0;
+                        try { pid = p.Id; } catch { }
+
+                        // 有可见窗口的是前台应用，不显示也不计入合计
+                        if (withWindow.Contains(pid)) continue;
+
+                        // 系统进程（含反作弊、驱动宿主）直接跳过，绝不施加任何压缩或降级
+                        if (ProtectedProcesses.IsSystemProcess(key, p)) continue;
 
                         long ws = 0, pv = 0;
                         try { ws = p.WorkingSet64; } catch { }
                         try { pv = p.PrivateMemorySize64; } catch { }
-
-                        int pid = 0;
-                        try { pid = p.Id; } catch { }
 
                         ProcGroup g;
                         if (!map.TryGetValue(key, out g))
@@ -52,14 +55,11 @@ namespace MemoryGuard
                             g.Key = key;
                             g.Name = name;
                             g.Desc = Describe(p, key);
-                            g.Limitable = !sys;
-                            g.Category = sys ? 2 : 1;
+                            g.Limitable = true;
+                            g.Category = 1;
                             map[key] = g;
                             result.Add(g);
                         }
-
-                        // 同名进程里只要有一个带可见窗口，整组算「应用」
-                        if (!sys && withWindow.Contains(pid)) g.Category = 0;
 
                         PidInfo it = new PidInfo();
                         it.Pid = pid;

@@ -76,9 +76,9 @@ namespace MemoryGuard
         public int DefaultLimitMB = 100;
         /// <summary>只在检测到前台全屏时才限制。</summary>
         public bool OnlyInFullscreen = true;
-        /// <summary>启用 Windows 效率模式(EcoQoS)。</summary>
+        /// <summary>启用 Windows 效率模式(EcoQoS)。固定开启，不在界面暴露。</summary>
         public bool UseEcoQos = true;
-        /// <summary>把被限制进程的优先级降到 BelowNormal。</summary>
+        /// <summary>把被限制进程的优先级降到 BelowNormal。固定开启，不在界面暴露。</summary>
         public bool LowerPriority = true;
         /// <summary>扫描间隔(毫秒)。</summary>
         public int ScanIntervalMs = 2000;
@@ -181,6 +181,9 @@ namespace MemoryGuard
             if (cfg.Rules == null) cfg.Rules = new List<ProcRule>();
             if (cfg.DefaultLimitMB <= 0) cfg.DefaultLimitMB = 100;
             if (cfg.ScanIntervalMs < 500) cfg.ScanIntervalMs = 2000;
+            // 限制手段固定开启，不允许旧配置把它们关掉
+            cfg.UseEcoQos = true;
+            cfg.LowerPriority = true;
             return cfg;
         }
 

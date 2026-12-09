@@ -59,28 +59,6 @@ namespace MemoryGuard
             page.Controls.Add(_lblProbe);
             y += 84;
 
-            page.Controls.Add(SectionLabel("限制手段", left, ref y));
-
-            _chkEco = MakeCheckBox("启用效率模式（Windows 11 EcoQoS）", left + 6, ref y);
-            _chkEco.Checked = _cfg.UseEcoQos;
-            _chkEco.CheckedChanged += delegate
-            {
-                _cfg.UseEcoQos = _chkEco.Checked;
-                ConfigIO.Save(_cfg);
-            };
-            page.Controls.Add(_chkEco);
-            page.Controls.Add(Hint("让系统把后台程序的 CPU 调度降到最低，消息照常接收。Win10 会自动跳过。", left + 26, ref y));
-
-            _chkPriority = MakeCheckBox("降低被限制进程的优先级", left + 6, ref y);
-            _chkPriority.Checked = _cfg.LowerPriority;
-            _chkPriority.CheckedChanged += delegate
-            {
-                _cfg.LowerPriority = _chkPriority.Checked;
-                ConfigIO.Save(_cfg);
-            };
-            page.Controls.Add(_chkPriority);
-            page.Controls.Add(Hint("设为「低于正常」，与游戏抢 CPU 时自动让路。", left + 26, ref y));
-
             page.Controls.Add(SectionLabel("启动与后台", left, ref y));
 
             _chkAutoStart = MakeCheckBox("开机自动启动", left + 6, ref y);
@@ -155,8 +133,8 @@ namespace MemoryGuard
             about.ForeColor = Color.FromArgb(130, 138, 150);
             about.Font = new Font("Microsoft YaHei UI", 8.8F);
             about.Text =
-                "· 默认限制除系统软件外的所有后台程序，每个软件合计不超过统一上限（默认 100 MB）。\r\n" +
-                "· 系统关键进程（explorer、svchost、显卡驱动等）和当前前台程序永不被限制。\r\n" +
+                "· 列表只显示没有窗口的后台进程：有窗口的应用本体和系统进程既不计入，也不会被限制。\r\n" +
+                "· 列出来的每个软件合计不超过统一上限（默认 100 MB），可在表格里单独调整。\r\n" +
                 "· 「上限」是软上限：超过阈值时把该软件的后台进程内存换出到硬盘，把物理内存让给游戏，\r\n" +
                 "　 它是换页而不是杀进程，不会让程序崩溃，也不会丢消息。\r\n" +
                 "· 每个软件分组内占用最大的那个进程保留工作集，避免切回界面时整屏重绘卡顿。\r\n" +

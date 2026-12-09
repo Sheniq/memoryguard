@@ -21,8 +21,6 @@ namespace MemoryGuard
         private NumericUpDown _numDefault;
         private Label _lblHint;
         private CheckBox _chkFullscreen;
-        private CheckBox _chkEco;
-        private CheckBox _chkPriority;
         private CheckBox _chkTray;
         private CheckBox _chkAutoStart;
         private NumericUpDown _numInterval;
@@ -57,7 +55,6 @@ namespace MemoryGuard
         /// <summary>子进程行共用一个字体实例，避免每次重建都新建 Font 造成 GDI 句柄泄漏。</summary>
         private static readonly Font ChildFont = new Font("Microsoft YaHei UI", 8.5F);
         private static readonly Font SectionFont = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-        private static readonly string[] SectionTitles = { "应用", "后台进程", "Windows 进程" };
         private readonly HashSet<string> _sysTags = new HashSet<string>();
 
         private bool _busy;
@@ -253,7 +250,7 @@ namespace MemoryGuard
             _lblHint.TextAlign = ContentAlignment.MiddleLeft;
             _lblHint.Font = new Font("Microsoft YaHei UI", 8.5F);
             _lblHint.ForeColor = Color.FromArgb(150, 157, 168);
-            _lblHint.Text = "系统关键进程和当前前台程序不参与限制　·　勾选＝参与限制，取消＝排除　·　点 ▶ 展开查看子进程";
+            _lblHint.Text = "只列出没有窗口的后台进程　·　勾选＝参与限制，取消＝排除　·　点 ▶ 展开查看子进程";
             _lblHint.Padding = new Padding(0, 0, 0, 4);
 
             // ---- 列表 ----
@@ -613,71 +610,44 @@ namespace MemoryGuard
             try { _grid.Rows.Clear(); }
             catch { }
 
-            // 按任务管理器的分层：应用 / 后台进程 / Windows 进程，各带一个分区标题行
-            for (int cat = 0; cat < 3; cat++)
+            // 列表只有一层：没有可见窗口的后台进程，同名归一行
+            foreach (ProcGroup g in groups)
             {
-                List<ProcGroup> list = new List<ProcGroup>();
-                long catProcs = 0, catMB = 0;
-                foreach (ProcGroup g in groups)
+                if (g.Items.Count == 0) continue;
+
+                string gtag = "g:" + g.Key;
+                int gi = _grid.Rows.Add();
+                DataGridViewRow row = _grid.Rows[gi];
+                row.Tag = gtag;
+                row.Height = 30;
+                if (!g.Limitable) _sysTags.Add(gtag);
+
+                bool exp = _expanded.Contains(g.Key);
+                row.Cells["Tree"].Value = exp ? "\u25BC" : "\u25B6";   // ▼ / ▶
+                row.Cells["Name"].Value = g.Caption;
+                _rows[gtag] = row;
+
+                if (!exp) continue;
+
+                foreach (PidInfo it in g.Items)
                 {
-                    if (g.Category != cat) continue;
-                    list.Add(g);
-                    catProcs += g.Items.Count;
-                    catMB += g.WorkingMB;
-                }
-                if (list.Count == 0) continue;
+                    string ctag = "c:" + g.Key + ":" + it.Pid;
+                    int ci = _grid.Rows.Add();
+                    DataGridViewRow cr = _grid.Rows[ci];
+                    cr.Tag = ctag;
+                    cr.Height = 24;
 
-                string stag = "s:" + cat;
-                int si = _grid.Rows.Add();
-                DataGridViewRow sr = _grid.Rows[si];
-                sr.Tag = stag;
-                sr.Height = 26;
-                sr.ReadOnly = true;
-                sr.Cells["Tree"].Value = "";
-                sr.Cells["On"].Value = null;
-                sr.Cells["Name"].Value = SectionTitles[cat] + "  ·  " + list.Count;
-                sr.Cells["Count"].Value = catProcs;
-                sr.Cells["WS"].Value = catMB;
-                sr.Cells["Limit"].Value = "";
-                sr.Cells["State"].Value = cat == 2 ? "不参与限制" : "";
-                _rows[stag] = sr;
+                    cr.Cells["Tree"].Value = "";
+                    cr.Cells["On"].Value = null;
+                    cr.Cells["On"].ReadOnly = true;
+                    cr.Cells["Name"].Value = "    └ PID " + it.Pid;
+                    cr.Cells["Count"].Value = "";
+                    cr.Cells["WS"].Value = it.WorkingMB;
+                    cr.Cells["Limit"].Value = "";
+                    cr.Cells["Limit"].ReadOnly = true;
+                    cr.Cells["State"].Value = it.IsMain ? "保留工作集" : "";
 
-                foreach (ProcGroup g in list)
-                {
-                    string gtag = "g:" + g.Key;
-                    int gi = _grid.Rows.Add();
-                    DataGridViewRow row = _grid.Rows[gi];
-                    row.Tag = gtag;
-                    row.Height = 30;
-                    if (!g.Limitable) _sysTags.Add(gtag);
-
-                    bool exp = _expanded.Contains(g.Key);
-                    row.Cells["Tree"].Value = exp ? "\u25BC" : "\u25B6";   // ▼ / ▶
-                    row.Cells["Name"].Value = g.Caption;
-                    _rows[gtag] = row;
-
-                    if (!exp) continue;
-
-                    foreach (PidInfo it in g.Items)
-                    {
-                        string ctag = "c:" + g.Key + ":" + it.Pid;
-                        int ci = _grid.Rows.Add();
-                        DataGridViewRow cr = _grid.Rows[ci];
-                        cr.Tag = ctag;
-                        cr.Height = 24;
-
-                        cr.Cells["Tree"].Value = "";
-                        cr.Cells["On"].Value = null;
-                        cr.Cells["On"].ReadOnly = true;
-                        cr.Cells["Name"].Value = "    └ PID " + it.Pid;
-                        cr.Cells["Count"].Value = "";
-                        cr.Cells["WS"].Value = it.WorkingMB;
-                        cr.Cells["Limit"].Value = "";
-                        cr.Cells["Limit"].ReadOnly = true;
-                        cr.Cells["State"].Value = it.IsMain ? "保留工作集" : "";
-
-                        _rows[ctag] = cr;
-                    }
+                    _rows[ctag] = cr;
                 }
             }
 
@@ -721,26 +691,6 @@ namespace MemoryGuard
         private void UpdateValues(List<ProcGroup> groups)
         {
             string fgKey = (_fgExe ?? "").ToLowerInvariant();
-
-            // 分区标题行的合计
-            int[] catGroups = new int[3];
-            int[] catProcs = new int[3];
-            long[] catMB = new long[3];
-            foreach (ProcGroup g in groups)
-            {
-                if (g.Category < 0 || g.Category > 2) continue;
-                catGroups[g.Category]++;
-                catProcs[g.Category] += g.Count;
-                catMB[g.Category] += g.WorkingMB;
-            }
-            for (int c = 0; c < 3; c++)
-            {
-                DataGridViewRow sr;
-                if (!_rows.TryGetValue("s:" + c, out sr)) continue;
-                sr.Cells["Name"].Value = SectionTitles[c] + "  ·  " + catGroups[c];
-                sr.Cells["Count"].Value = catProcs[c];
-                sr.Cells["WS"].Value = catMB[c];
-            }
 
             foreach (ProcGroup g in groups)
             {

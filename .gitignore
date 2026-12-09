@@ -9,6 +9,7 @@ obj/
 
 # 临时测试脚本
 _probe/
+tools/
 *.log
 
 # 系统文件
