@@ -1,0 +1,16 @@
+# 构建中间产物
+bin/
+obj/
+*.user
+*.suo
+
+# Visual Studio
+.vs/
+
+# 临时测试脚本
+_probe/
+*.log
+
+# 系统文件
+Thumbs.db
+desktop.ini
