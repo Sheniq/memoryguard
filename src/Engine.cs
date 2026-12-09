@@ -203,7 +203,6 @@ namespace MemoryGuard
         /// </summary>
         public void ApplyOnce()
         {
-            if (Config != null && Config.Paused) return;
             Groups = Scanner.Scan();
             Apply();
             // 手动执行后保持一段时间，避免下一轮扫描立刻"解除限制"造成日志自相矛盾
@@ -219,9 +218,9 @@ namespace MemoryGuard
             FullscreenTitle = title;
             ForegroundExe = string.IsNullOrEmpty(exe) ? Native.GetForegroundProcessName() : exe;
 
-            bool shouldLimit = !Config.Paused &&
-                               ((Config.OnlyInFullscreen ? FullscreenActive : true) ||
-                                DateTime.Now < _manualHold);
+            // 没有暂停开关：要么在全屏里限制，要么等下一个全屏
+            bool shouldLimit = (Config.OnlyInFullscreen ? FullscreenActive : true) ||
+                               DateTime.Now < _manualHold;
 
             if (shouldLimit) Apply();
             else ReleaseAll();

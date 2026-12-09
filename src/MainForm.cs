@@ -14,8 +14,7 @@ namespace MemoryGuard
         // ---------- 控件 ----------
         private Label _lblStatus;
         private Label _lblSub;
-        private Button _btnToggle;
-        private TabControl _tabs;
+        private Label _lblSwitch;        private TabControl _tabs;
         private DataGridView _grid;
         private TextBox _txtSearch;
         private NumericUpDown _numDefault;
@@ -116,26 +115,23 @@ namespace MemoryGuard
             _lblSub.ForeColor = Color.FromArgb(120, 128, 140);
             _lblSub.Text = "";
 
-            _btnToggle = new Button();
-            _btnToggle.Size = new Size(120, 40);
-            _btnToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnToggle.FlatStyle = FlatStyle.Flat;
-            _btnToggle.FlatAppearance.BorderSize = 0;
-            _btnToggle.BackColor = Color.FromArgb(52, 152, 219);
-            _btnToggle.ForeColor = Color.White;
-            _btnToggle.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
-            _btnToggle.Text = "暂停";
-            _btnToggle.Cursor = Cursors.Hand;
-            _btnToggle.Click += OnTogglePause;
+            // 右侧只做一个状态指示，不提供任何开关：程序要么在限制，要么在待机等全屏
+            _lblSwitch = new Label();
+            _lblSwitch.AutoSize = false;
+            _lblSwitch.Size = new Size(190, 26);
+            _lblSwitch.TextAlign = ContentAlignment.MiddleRight;
+            _lblSwitch.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            _lblSwitch.ForeColor = Color.FromArgb(150, 155, 165);
+            _lblSwitch.Text = "○ 待机";
 
             top.Controls.Add(_lblStatus);
             top.Controls.Add(_lblSub);
-            top.Controls.Add(_btnToggle);
+            top.Controls.Add(_lblSwitch);
 
             top.Resize += delegate
             {
-                _btnToggle.Left = top.ClientSize.Width - _btnToggle.Width - 20;
-                _btnToggle.Top = 24;
+                _lblSwitch.Left = top.ClientSize.Width - _lblSwitch.Width - 20;
+                _lblSwitch.Top = 30;
             };
 
             // ---------- 选项卡 ----------
@@ -440,22 +436,14 @@ namespace MemoryGuard
                 fg = _fgExe;
             }
 
-            if (_cfg.Paused)
-            {
-                _lblStatus.Text = "已暂停";
-                _lblStatus.ForeColor = Color.FromArgb(150, 155, 165);
-                _lblSub.Text = "点击右侧「启用」恢复自动限制";
-                _btnToggle.Text = "启用";
-                _btnToggle.BackColor = Color.FromArgb(52, 152, 219);
-            }
-            else if (lim)
+            if (lim)
             {
                 _lblStatus.Text = "正在限制后台内存";
                 _lblStatus.ForeColor = Color.FromArgb(39, 174, 96);
                 _lblSub.Text = string.Format("已限制 {0} 个软件，释放约 {1} MB　|　全屏：{2}",
                     lc, sv, string.IsNullOrEmpty(title) ? "检测中" : title + ".exe");
-                _btnToggle.Text = "暂停";
-                _btnToggle.BackColor = Color.FromArgb(230, 126, 34);
+                _lblSwitch.Text = "● 限制中";
+                _lblSwitch.ForeColor = Color.FromArgb(39, 174, 96);
             }
             else if (fs)
             {
@@ -463,8 +451,8 @@ namespace MemoryGuard
                 _lblStatus.ForeColor = Color.FromArgb(52, 73, 94);
                 _lblSub.Text = string.Format("当前全屏：{0}.exe　|　没有软件超过 {1} MB",
                     title, _cfg.DefaultLimitMB);
-                _btnToggle.Text = "暂停";
-                _btnToggle.BackColor = Color.FromArgb(52, 152, 219);
+                _lblSwitch.Text = "○ 待机";
+                _lblSwitch.ForeColor = Color.FromArgb(150, 155, 165);
             }
             else
             {
@@ -475,8 +463,8 @@ namespace MemoryGuard
                         _cfg.DefaultLimitMB,
                         string.IsNullOrEmpty(fg) ? "—" : fg + ".exe")
                     : string.Format("常驻限制中：每个软件上限 {0} MB", _cfg.DefaultLimitMB);
-                _btnToggle.Text = "暂停";
-                _btnToggle.BackColor = Color.FromArgb(52, 152, 219);
+                _lblSwitch.Text = "○ 待机";
+                _lblSwitch.ForeColor = Color.FromArgb(150, 155, 165);
             }
 
             _lblLog.Text = string.IsNullOrEmpty(msg) ? "就绪" : msg;
@@ -1000,13 +988,6 @@ namespace MemoryGuard
                 return;
 
             _cfg.Rules.Clear();
-            ConfigIO.Save(_cfg);
-            DoTick(null);
-        }
-
-        private void OnTogglePause(object sender, EventArgs e)
-        {
-            _cfg.Paused = !_cfg.Paused;
             ConfigIO.Save(_cfg);
             DoTick(null);
         }

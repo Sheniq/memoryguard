@@ -86,8 +86,6 @@ namespace MemoryGuard
         public bool MinimizeToTray = true;
         /// <summary>开机自动启动（写入 HKCU Run）。</summary>
         public bool AutoStart = false;
-        /// <summary>暂停所有自动限制。</summary>
-        public bool Paused = false;
 
         /// <summary>只存放用户改过的覆盖项，默认是空列表。</summary>
         public List<ProcRule> Rules = new List<ProcRule>();
