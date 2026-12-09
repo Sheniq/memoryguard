@@ -5,35 +5,71 @@ using System.Xml.Serialization;
 
 namespace MemoryGuard
 {
-    /// <summary>一条限制规则。Key 用进程名（不含 .exe、小写），保证换台设备也能匹配到。</summary>
+    /// <summary>软件分组里的单个进程实例。</summary>
+    public class PidInfo
+    {
+        public int Pid;
+        public long WorkingMB;
+        public long PrivateMB;
+        /// <summary>组内占用最大的进程，限制时保留它的工作集，避免界面整屏重绘。</summary>
+        public bool IsMain;
+    }
+
+    /// <summary>
+    /// 用户对某个软件的覆盖设置。只有手动改过才存在；
+    /// 不存在覆盖时一律按全局默认上限限制，也就是默认全部参与。
+    /// </summary>
     public class ProcRule
     {
         public string Key = "";
-        public string Display = "";
-        public string Category = "";
-        public int LimitMB = 150;
-        public bool Enabled = false;
-        public string Note = "";
-        public bool Custom = false;
+        /// <summary>单独上限；0 表示跟随全局默认。</summary>
+        public int LimitMB = 0;
+        /// <summary>false 表示明确排除，不参与限制。</summary>
+        public bool Enabled = true;
 
         public ProcRule() { }
 
-        public ProcRule(string key, string display, string category, int limit, bool on, string note)
+        public ProcRule(string key, int limitMB, bool enabled)
         {
-            Key = key.ToLowerInvariant();
-            Display = display;
-            Category = category;
-            LimitMB = limit;
-            Enabled = on;
-            Note = note;
+            Key = (key ?? "").ToLowerInvariant();
+            LimitMB = limitMB;
+            Enabled = enabled;
+        }
+    }
+
+    /// <summary>运行期的软件分组：同名进程归为一组，展开后看单个进程。</summary>
+    public class ProcGroup
+    {
+        public string Key = "";
+        public string Name = "";
+        /// <summary>可执行文件自带的产品描述，取不到则为空。</summary>
+        public string Desc = "";
+        public List<PidInfo> Items = new List<PidInfo>();
+        public long WorkingMB = 0;
+        public long PrivateMB = 0;
+
+        public int Count { get { return Items.Count; } }
+
+        /// <summary>列表里显示的名字，优先用文件描述，其次用进程名。</summary>
+        public string Caption
+        {
+            get
+            {
+                string exe = Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    ? Name : Name + ".exe";
+                if (string.IsNullOrEmpty(Desc)) return exe;
+                if (string.Equals(Desc, exe, StringComparison.OrdinalIgnoreCase)) return exe;
+                if (string.Equals(Desc, Name, StringComparison.OrdinalIgnoreCase)) return exe;
+                return Desc + "  (" + exe + ")";
+            }
         }
     }
 
     [XmlRoot("MemoryGuardConfig")]
     public class AppConfig
     {
-        /// <summary>未单独设置上限的程序，统一使用这个值。</summary>
-        public int DefaultLimitMB = 150;
+        /// <summary>全局统一上限，默认 100 MB。</summary>
+        public int DefaultLimitMB = 100;
         /// <summary>只在检测到前台全屏时才限制。</summary>
         public bool OnlyInFullscreen = true;
         /// <summary>启用 Windows 效率模式(EcoQoS)。</summary>
@@ -49,6 +85,7 @@ namespace MemoryGuard
         /// <summary>暂停所有自动限制。</summary>
         public bool Paused = false;
 
+        /// <summary>只存放用户改过的覆盖项，默认是空列表。</summary>
         public List<ProcRule> Rules = new List<ProcRule>();
 
         public ProcRule FindRule(string key)
@@ -59,19 +96,32 @@ namespace MemoryGuard
                 if (Rules[i].Key == k) return Rules[i];
             return null;
         }
-    }
 
-    /// <summary>运行期的进程组（同名进程聚合）。</summary>
-    public class ProcGroup
-    {
-        public string Key = "";
-        public string Name = "";
-        public List<int> Pids = new List<int>();
-        public int MainPid = 0;
-        public long WorkingMB = 0;
-        public long PrivateMB = 0;
+        /// <summary>是否参与限制。没有覆盖项时默认参与。</summary>
+        public bool IsEnabled(string key)
+        {
+            ProcRule r = FindRule(key);
+            return r == null || r.Enabled;
+        }
 
-        public int Count { get { return Pids.Count; } }
+        /// <summary>该软件的内存上限。</summary>
+        public long LimitFor(string key)
+        {
+            ProcRule r = FindRule(key);
+            if (r != null && r.LimitMB > 0) return r.LimitMB;
+            return DefaultLimitMB;
+        }
+
+        public ProcRule EnsureRule(string key)
+        {
+            ProcRule r = FindRule(key);
+            if (r == null)
+            {
+                r = new ProcRule(key, 0, true);
+                Rules.Add(r);
+            }
+            return r;
+        }
     }
 
     public static class ConfigIO
@@ -88,9 +138,13 @@ namespace MemoryGuard
             }
         }
 
+        /// <summary>
+        /// v2 配置。旧的 config.xml 用的是「规则库勾选」模型，
+        /// 与现在的默认全部限制不兼容，因此换文件名重新开始。
+        /// </summary>
         public static string FilePath
         {
-            get { return Path.Combine(Dir, "config.xml"); }
+            get { return Path.Combine(Dir, "config.v2.xml"); }
         }
 
         public static AppConfig Load()
@@ -109,16 +163,20 @@ namespace MemoryGuard
             }
             catch { cfg = null; }
 
-            if (cfg == null) cfg = new AppConfig();
-            if (cfg.Rules == null) cfg.Rules = new List<ProcRule>();
-            if (cfg.DefaultLimitMB <= 0) cfg.DefaultLimitMB = 150;
-            if (cfg.ScanIntervalMs < 500) cfg.ScanIntervalMs = 2000;
-
-            // 内置规则更新后自动补齐，不覆盖用户已改过的条目
-            foreach (ProcRule b in BuiltinRules.All)
+            if (cfg == null)
             {
-                if (cfg.FindRule(b.Key) == null) cfg.Rules.Add(b);
+                cfg = new AppConfig();
+                try
+                {
+                    string old = Path.Combine(Dir, "config.xml");
+                    if (File.Exists(old)) File.Delete(old);
+                }
+                catch { }
             }
+
+            if (cfg.Rules == null) cfg.Rules = new List<ProcRule>();
+            if (cfg.DefaultLimitMB <= 0) cfg.DefaultLimitMB = 100;
+            if (cfg.ScanIntervalMs < 500) cfg.ScanIntervalMs = 2000;
             return cfg;
         }
 
