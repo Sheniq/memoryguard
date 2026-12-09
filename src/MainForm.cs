@@ -246,7 +246,7 @@ namespace MemoryGuard
             _lblHint.TextAlign = ContentAlignment.MiddleLeft;
             _lblHint.Font = new Font("Microsoft YaHei UI", 8.5F);
             _lblHint.ForeColor = Color.FromArgb(150, 157, 168);
-            _lblHint.Text = "只列出没有窗口的后台进程　·　勾选＝参与限制，取消＝排除　·　点 ▶ 展开查看子进程";
+            _lblHint.Text = "只列出没有窗口的后台进程　·　勾选＝参与限制，取消＝排除　·　输入法和加速器默认不勾选　·　点 ▶ 展开查看子进程";
             _lblHint.Padding = new Padding(0, 0, 0, 4);
 
             // ---- 列表 ----
@@ -709,7 +709,7 @@ namespace MemoryGuard
                     row.Cells["Limit"].Value = limit.ToString();
 
                     string st;
-                    if (!on) st = "已排除";
+                    if (!on) st = _cfg.FindRule(g.Key) == null ? "默认排除" : "已排除";
                     else if (g.Key == fgKey) st = "前台程序";
                     else if (g.WorkingMB > limit) st = "超限";
                     else st = "正常";

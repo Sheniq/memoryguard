@@ -99,11 +99,15 @@ namespace MemoryGuard
             return null;
         }
 
-        /// <summary>是否参与限制。没有覆盖项时默认参与。</summary>
+        /// <summary>
+        /// 是否参与限制。用户显式设置优先；没设过的话，
+        /// 输入法和游戏加速器默认不参与（压它们只会换来打字卡顿和掉线）。
+        /// </summary>
         public bool IsEnabled(string key)
         {
             ProcRule r = FindRule(key);
-            return r == null || r.Enabled;
+            if (r != null) return r.Enabled;
+            return !DefaultExclusions.Contains(key);
         }
 
         /// <summary>该软件的内存上限。</summary>

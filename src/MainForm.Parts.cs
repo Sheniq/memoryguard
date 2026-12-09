@@ -129,7 +129,7 @@ namespace MemoryGuard
 
             Label about = new Label();
             about.Location = new Point(left + 6, y);
-            about.Size = new Size(790, 150);
+            about.Size = new Size(790, 178);
             about.ForeColor = Color.FromArgb(130, 138, 150);
             about.Font = new Font("Microsoft YaHei UI", 8.8F);
             about.Text =
@@ -139,7 +139,8 @@ namespace MemoryGuard
                 "　 它是换页而不是杀进程，不会让程序崩溃，也不会丢消息。\r\n" +
                 "· 每个软件分组内占用最大的那个进程保留工作集，避免切回界面时整屏重绘卡顿。\r\n" +
                 "· 程序退出时自动解除全部限制，不会留下副作用。切回被限制的程序时首次可能卡 1-2 秒。\r\n" +
-                "· 输入法、加速器、远程控制这类进程被压制可能导致打字顿、掉线或画面卡死，可在列表里取消勾选排除。";
+                "· 输入法和游戏加速器默认就是「不限制」（列表里不勾选），需要时可以自己勾上。\r\n" +
+                "· 远程控制类工具（ToDesk、向日葵）压了容易掉线或画面卡死，建议同样在列表里取消勾选。";
             page.Controls.Add(about);
 
             SyncAutoStart();
