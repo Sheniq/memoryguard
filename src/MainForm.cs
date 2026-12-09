@@ -56,11 +56,16 @@ namespace MemoryGuard
 
         /// <summary>子进程行共用一个字体实例，避免每次重建都新建 Font 造成 GDI 句柄泄漏。</summary>
         private static readonly Font ChildFont = new Font("Microsoft YaHei UI", 8.5F);
+        private static readonly Font SectionFont = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        private static readonly string[] SectionTitles = { "应用", "后台进程", "Windows 进程" };
+        private readonly HashSet<string> _sysTags = new HashSet<string>();
 
         private bool _busy;
         private bool _loadingGrid;
         private bool _reallyExit;
         private string _lastLogged = "";
+        private System.Windows.Forms.Timer _idleTrim;
+        private static readonly int _selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
 
         public MainForm()
         {
@@ -71,6 +76,11 @@ namespace MemoryGuard
             BuildUI();
 
             _timer = new System.Threading.Timer(DoTick, null, 200, _cfg.ScanIntervalMs);
+
+            _idleTrim = new System.Windows.Forms.Timer();
+            _idleTrim.Interval = 12000;
+            _idleTrim.Tick += OnIdleTrim;
+            _idleTrim.Start();
 
             this.FormClosing += OnFormClosing;
         }
@@ -223,7 +233,7 @@ namespace MemoryGuard
             Button btnNow = MakeBarButton("立即执行一次", 110);
             btnNow.ForeColor = Color.FromArgb(41, 128, 185);
             btnNow.FlatAppearance.BorderColor = Color.FromArgb(52, 152, 219);
-            btnNow.Click += delegate { DoTick(null); };
+            btnNow.Click += delegate { ApplyNow(); };
 
             Button btnReset = MakeBarButton("清除自定义", 100);
             btnReset.Click += delegate { ResetOverrides(); };
@@ -381,7 +391,6 @@ namespace MemoryGuard
                     _savedMB = _monitor.LimitedSavedMB;
                     _lastMsg = _monitor.LastMessage;
                 }
-
                 if (IsHandleCreated && !IsDisposed)
                 {
                     try { BeginInvoke(new Action(UpdateUI)); }
@@ -395,6 +404,25 @@ namespace MemoryGuard
         private List<ProcGroup> Snapshot()
         {
             lock (_lock) { return _snapshot; }
+        }
+
+        /// <summary>手动立即执行一次，不依赖全屏状态。</summary>
+        private void ApplyNow()
+        {
+            try
+            {
+                _monitor.ApplyOnce();
+                lock (_lock)
+                {
+                    _snapshot = _monitor.Groups;
+                    _limiting = _monitor.LimitingActive;
+                    _limitedCount = _monitor.LimitedGroupCount;
+                    _savedMB = _monitor.LimitedSavedMB;
+                    _lastMsg = _monitor.LastMessage;
+                }
+                UpdateUI();
+            }
+            catch { }
         }
 
         private void UpdateUI()
@@ -502,7 +530,22 @@ namespace MemoryGuard
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
-                Native.TrimWorkingSet(System.Diagnostics.Process.GetCurrentProcess().Id);
+                Native.TrimWorkingSet(_selfPid);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 空闲自压：窗口开着但用户没在看（不在前台）时，定期把工作集交还系统。
+        /// 用户正盯着界面时不动，避免重绘时从硬盘读页面造成卡顿。
+        /// </summary>
+        private void OnIdleTrim(object sender, EventArgs e)
+        {
+            try
+            {
+                if (!this.Visible || this.WindowState == FormWindowState.Minimized) return;
+                if (Native.GetForegroundWindow() == this.Handle) return;
+                TrimSelf();
             }
             catch { }
         }
@@ -518,7 +561,7 @@ namespace MemoryGuard
             for (int i = 0; i < groups.Count; i++)
             {
                 ProcGroup g = groups[i];
-                sb.Append(g.Key).Append('|');
+                sb.Append(g.Key).Append('|').Append(g.Category);
                 bool exp = _expanded.Contains(g.Key);
                 sb.Append(exp ? '1' : '0');
                 if (exp)
@@ -566,43 +609,75 @@ namespace MemoryGuard
             try { if (_grid.IsCurrentCellInEditMode) _grid.CancelEdit(); }
             catch { }
             _rows.Clear();
+            _sysTags.Clear();
             try { _grid.Rows.Clear(); }
             catch { }
 
-            foreach (ProcGroup g in groups)
+            // 按任务管理器的分层：应用 / 后台进程 / Windows 进程，各带一个分区标题行
+            for (int cat = 0; cat < 3; cat++)
             {
-                string gtag = "g:" + g.Key;
-                int gi = _grid.Rows.Add();
-                DataGridViewRow row = _grid.Rows[gi];
-                row.Tag = gtag;
-                row.Height = 30;
-
-                bool exp = _expanded.Contains(g.Key);
-                row.Cells["Tree"].Value = exp ? "\u25BC" : "\u25B6";   // ▼ / ▶
-                row.Cells["Name"].Value = g.Caption;
-                _rows[gtag] = row;
-
-                if (!exp) continue;
-
-                foreach (PidInfo it in g.Items)
+                List<ProcGroup> list = new List<ProcGroup>();
+                long catProcs = 0, catMB = 0;
+                foreach (ProcGroup g in groups)
                 {
-                    string ctag = "c:" + g.Key + ":" + it.Pid;
-                    int ci = _grid.Rows.Add();
-                    DataGridViewRow cr = _grid.Rows[ci];
-                    cr.Tag = ctag;
-                    cr.Height = 24;
+                    if (g.Category != cat) continue;
+                    list.Add(g);
+                    catProcs += g.Items.Count;
+                    catMB += g.WorkingMB;
+                }
+                if (list.Count == 0) continue;
 
-                    cr.Cells["Tree"].Value = "";
-                    cr.Cells["On"].Value = null;
-                    cr.Cells["On"].ReadOnly = true;
-                    cr.Cells["Name"].Value = "    └ PID " + it.Pid;
-                    cr.Cells["Count"].Value = "";
-                    cr.Cells["WS"].Value = it.WorkingMB;
-                    cr.Cells["Limit"].Value = "";
-                    cr.Cells["Limit"].ReadOnly = true;
-                    cr.Cells["State"].Value = it.IsMain ? "保留工作集" : "";
+                string stag = "s:" + cat;
+                int si = _grid.Rows.Add();
+                DataGridViewRow sr = _grid.Rows[si];
+                sr.Tag = stag;
+                sr.Height = 26;
+                sr.ReadOnly = true;
+                sr.Cells["Tree"].Value = "";
+                sr.Cells["On"].Value = null;
+                sr.Cells["Name"].Value = SectionTitles[cat] + "  ·  " + list.Count;
+                sr.Cells["Count"].Value = catProcs;
+                sr.Cells["WS"].Value = catMB;
+                sr.Cells["Limit"].Value = "";
+                sr.Cells["State"].Value = cat == 2 ? "不参与限制" : "";
+                _rows[stag] = sr;
 
-                    _rows[ctag] = cr;
+                foreach (ProcGroup g in list)
+                {
+                    string gtag = "g:" + g.Key;
+                    int gi = _grid.Rows.Add();
+                    DataGridViewRow row = _grid.Rows[gi];
+                    row.Tag = gtag;
+                    row.Height = 30;
+                    if (!g.Limitable) _sysTags.Add(gtag);
+
+                    bool exp = _expanded.Contains(g.Key);
+                    row.Cells["Tree"].Value = exp ? "\u25BC" : "\u25B6";   // ▼ / ▶
+                    row.Cells["Name"].Value = g.Caption;
+                    _rows[gtag] = row;
+
+                    if (!exp) continue;
+
+                    foreach (PidInfo it in g.Items)
+                    {
+                        string ctag = "c:" + g.Key + ":" + it.Pid;
+                        int ci = _grid.Rows.Add();
+                        DataGridViewRow cr = _grid.Rows[ci];
+                        cr.Tag = ctag;
+                        cr.Height = 24;
+
+                        cr.Cells["Tree"].Value = "";
+                        cr.Cells["On"].Value = null;
+                        cr.Cells["On"].ReadOnly = true;
+                        cr.Cells["Name"].Value = "    └ PID " + it.Pid;
+                        cr.Cells["Count"].Value = "";
+                        cr.Cells["WS"].Value = it.WorkingMB;
+                        cr.Cells["Limit"].Value = "";
+                        cr.Cells["Limit"].ReadOnly = true;
+                        cr.Cells["State"].Value = it.IsMain ? "保留工作集" : "";
+
+                        _rows[ctag] = cr;
+                    }
                 }
             }
 
@@ -647,26 +722,61 @@ namespace MemoryGuard
         {
             string fgKey = (_fgExe ?? "").ToLowerInvariant();
 
+            // 分区标题行的合计
+            int[] catGroups = new int[3];
+            int[] catProcs = new int[3];
+            long[] catMB = new long[3];
+            foreach (ProcGroup g in groups)
+            {
+                if (g.Category < 0 || g.Category > 2) continue;
+                catGroups[g.Category]++;
+                catProcs[g.Category] += g.Count;
+                catMB[g.Category] += g.WorkingMB;
+            }
+            for (int c = 0; c < 3; c++)
+            {
+                DataGridViewRow sr;
+                if (!_rows.TryGetValue("s:" + c, out sr)) continue;
+                sr.Cells["Name"].Value = SectionTitles[c] + "  ·  " + catGroups[c];
+                sr.Cells["Count"].Value = catProcs[c];
+                sr.Cells["WS"].Value = catMB[c];
+            }
+
             foreach (ProcGroup g in groups)
             {
                 DataGridViewRow row;
                 if (!_rows.TryGetValue("g:" + g.Key, out row)) continue;
 
-                bool on = _cfg.IsEnabled(g.Key);
-                long limit = _cfg.LimitFor(g.Key);
-
-                row.Cells["On"].Value = on;
                 row.Cells["Count"].Value = g.Count;
                 row.Cells["WS"].Value = g.WorkingMB;
-                row.Cells["Limit"].Value = limit.ToString();
                 row.Cells["Name"].Value = g.Caption;
 
-                string st;
-                if (!on) st = "已排除";
-                else if (g.Key == fgKey) st = "前台程序";
-                else if (g.WorkingMB > limit) st = "超限";
-                else st = "正常";
-                row.Cells["State"].Value = st;
+                if (!g.Limitable)
+                {
+                    // Windows 进程：不给开关、不给上限，明确标出「不参与限制」
+                    row.Cells["On"].Value = null;
+                    row.Cells["On"].ReadOnly = true;
+                    row.Cells["Limit"].Value = "";
+                    row.Cells["Limit"].ReadOnly = true;
+                    row.Cells["State"].Value = "系统";
+                }
+                else
+                {
+                    bool on = _cfg.IsEnabled(g.Key);
+                    long limit = _cfg.LimitFor(g.Key);
+
+                    row.Cells["On"].Value = on;
+                    row.Cells["On"].ReadOnly = false;
+                    row.Cells["Limit"].ReadOnly = false;
+                    row.Cells["Limit"].Value = limit.ToString();
+
+                    string st;
+                    if (!on) st = "已排除";
+                    else if (g.Key == fgKey) st = "前台程序";
+                    else if (g.WorkingMB > limit) st = "超限";
+                    else st = "正常";
+                    row.Cells["State"].Value = st;
+                }
 
                 if (_expanded.Contains(g.Key))
                 {
@@ -697,6 +807,13 @@ namespace MemoryGuard
                     int c2 = tag.IndexOf(':', 2);
                     string key = c2 > 2 ? tag.Substring(2, c2 - 2) : "";
                     row.Visible = !searching && key.Length > 0 && _expanded.Contains(key);
+                    continue;
+                }
+
+                if (tag.StartsWith("s:", StringComparison.Ordinal))
+                {
+                    // 分区标题在搜索时不显示，结果一屏看完更清楚
+                    row.Visible = !searching;
                     continue;
                 }
 
@@ -869,12 +986,32 @@ namespace MemoryGuard
                 if (v == "超限") e.CellStyle.ForeColor = Color.FromArgb(231, 76, 60);
                 else if (v == "正常") e.CellStyle.ForeColor = Color.FromArgb(39, 174, 96);
                 else if (v == "保留工作集") e.CellStyle.ForeColor = Color.FromArgb(190, 160, 90);
+                else if (v == "不参与限制") e.CellStyle.ForeColor = Color.FromArgb(150, 156, 166);
+                else if (v == "系统") e.CellStyle.ForeColor = Color.FromArgb(160, 166, 176);
                 else e.CellStyle.ForeColor = Color.FromArgb(165, 171, 180);
+                if (string.IsNullOrEmpty(v)) { }
+                return;
+            }
+
+            string tag = Convert.ToString(g.Rows[e.RowIndex].Tag);
+
+            // 分区标题行：加粗 + 浅底，视觉上和数据行分开
+            if (tag != null && tag.StartsWith("s:", StringComparison.Ordinal))
+            {
+                e.CellStyle.BackColor = Color.FromArgb(236, 239, 244);
+                e.CellStyle.ForeColor = Color.FromArgb(90, 99, 112);
+                e.CellStyle.Font = SectionFont;
+                return;
+            }
+
+            // Windows 进程行整体弱化
+            if (tag != null && _sysTags.Contains(tag))
+            {
+                e.CellStyle.ForeColor = Color.FromArgb(163, 169, 178);
                 return;
             }
 
             // 子进程行整体弱化。放在格式化里统一处理，避免给每行单独建样式对象吃内存。
-            string tag = Convert.ToString(g.Rows[e.RowIndex].Tag);
             if (tag != null && tag.StartsWith("c:", StringComparison.Ordinal))
             {
                 e.CellStyle.ForeColor = Color.FromArgb(145, 152, 163);
@@ -882,14 +1019,17 @@ namespace MemoryGuard
             }
         }
 
-        /// <summary>子进程行的「限制」格不画复选框，避免误以为可以单独开关。</summary>
+        /// <summary>子进程行和系统进程行的「限制」格不画复选框。</summary>
         private void OnGridCellPainting(object sender, DataGridViewCellPaintingEventArgs e)
         {
             if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
             if (_grid.Columns[e.ColumnIndex].Name != "On") return;
 
             string tag = Convert.ToString(_grid.Rows[e.RowIndex].Tag);
-            if (tag == null || !tag.StartsWith("c:", StringComparison.Ordinal)) return;
+            if (tag == null) return;
+            if (!tag.StartsWith("c:", StringComparison.Ordinal) &&
+                !tag.StartsWith("s:", StringComparison.Ordinal) &&
+                !_sysTags.Contains(tag)) return;
 
             e.PaintBackground(e.CellBounds, true);
             e.Handled = true;
@@ -936,6 +1076,7 @@ namespace MemoryGuard
             try
             {
                 if (_timer != null) _timer.Dispose();
+                if (_idleTrim != null) { _idleTrim.Stop(); _idleTrim.Dispose(); }
                 _monitor.Shutdown();
                 ConfigIO.Save(_cfg);
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }

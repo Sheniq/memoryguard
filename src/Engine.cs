@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 
 namespace MemoryGuard
 {
@@ -11,10 +12,14 @@ namespace MemoryGuard
         private static readonly Dictionary<string, string> DescCache =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>是否在列表里显示 Windows 进程（像任务管理器那样）。只显示，不限制。</summary>
+        public static bool ShowSystemProcesses = true;
+
         public static List<ProcGroup> Scan()
         {
             List<ProcGroup> result = new List<ProcGroup>();
             Dictionary<string, ProcGroup> map = new Dictionary<string, ProcGroup>();
+            HashSet<int> withWindow = Native.PidsWithVisibleWindow();
 
             Process[] all = Process.GetProcesses();
             try
@@ -27,11 +32,18 @@ namespace MemoryGuard
                         if (string.IsNullOrEmpty(name)) continue;
 
                         string key = name.ToLowerInvariant();
-                        if (ProtectedProcesses.IsProtected(key)) continue;
+
+                        // 系统进程也显示出来（像任务管理器那样分到「Windows 进程」），
+                        // 但标记为不可限制，绝不施加任何压缩或降级。
+                        bool sys = ProtectedProcesses.IsSystemProcess(key, p);
+                        if (sys && !ShowSystemProcesses) continue;
 
                         long ws = 0, pv = 0;
                         try { ws = p.WorkingSet64; } catch { }
                         try { pv = p.PrivateMemorySize64; } catch { }
+
+                        int pid = 0;
+                        try { pid = p.Id; } catch { }
 
                         ProcGroup g;
                         if (!map.TryGetValue(key, out g))
@@ -40,12 +52,17 @@ namespace MemoryGuard
                             g.Key = key;
                             g.Name = name;
                             g.Desc = Describe(p, key);
+                            g.Limitable = !sys;
+                            g.Category = sys ? 2 : 1;
                             map[key] = g;
                             result.Add(g);
                         }
 
+                        // 同名进程里只要有一个带可见窗口，整组算「应用」
+                        if (!sys && withWindow.Contains(pid)) g.Category = 0;
+
                         PidInfo it = new PidInfo();
-                        it.Pid = p.Id;
+                        it.Pid = pid;
                         it.WorkingMB = ws / (1024 * 1024);
                         it.PrivateMB = pv / (1024 * 1024);
                         g.Items.Add(it);
@@ -75,6 +92,7 @@ namespace MemoryGuard
 
             result.Sort(delegate (ProcGroup a, ProcGroup b)
             {
+                if (a.Category != b.Category) return a.Category.CompareTo(b.Category);
                 return b.WorkingMB.CompareTo(a.WorkingMB);
             });
             return result;
@@ -168,12 +186,29 @@ namespace MemoryGuard
         public string LastMessage = "";
 
         private HashSet<int> _limitedPids = new HashSet<int>();
-        private Dictionary<string, DateTime> _lastTrim = new Dictionary<string, DateTime>();
+        private Dictionary<string, DateTime> _nextTrim = new Dictionary<string, DateTime>();
+        /// <summary>手动执行后的保持截止时间。</summary>
+        private DateTime _manualHold = DateTime.MinValue;
 
-        /// <summary>同一个软件两次压缩的最小间隔，避免反复换入换出造成抖动。</summary>
-        private const int TrimCooldownSeconds = 10;
+        /// <summary>压得下去之后，多久才允许再看一次。</summary>
+        private const int BackoffNormalSeconds = 120;
+        /// <summary>压完依然超限（软件确实需要这么多内存），多久内不再折腾它。</summary>
+        private const int BackoffStuckSeconds = 600;
 
         public Monitor(AppConfig cfg) { Config = cfg; }
+
+        /// <summary>
+        /// 手动立即执行一次：不看全屏状态，直接按当前规则压一轮。
+        /// 保护判据（系统进程、前台程序、用户排除）照常生效。
+        /// </summary>
+        public void ApplyOnce()
+        {
+            if (Config != null && Config.Paused) return;
+            Groups = Scanner.Scan();
+            Apply();
+            // 手动执行后保持一段时间，避免下一轮扫描立刻"解除限制"造成日志自相矛盾
+            _manualHold = DateTime.Now.AddSeconds(60);
+        }
 
         public void Tick()
         {
@@ -185,7 +220,8 @@ namespace MemoryGuard
             ForegroundExe = string.IsNullOrEmpty(exe) ? Native.GetForegroundProcessName() : exe;
 
             bool shouldLimit = !Config.Paused &&
-                               (Config.OnlyInFullscreen ? FullscreenActive : true);
+                               ((Config.OnlyInFullscreen ? FullscreenActive : true) ||
+                                DateTime.Now < _manualHold);
 
             if (shouldLimit) Apply();
             else ReleaseAll();
@@ -196,12 +232,15 @@ namespace MemoryGuard
             long savedTotal = 0;
             int groups = 0;
             int trimmedCount = 0;
+            List<string> names = new List<string>();
 
             string fgKey = (ForegroundExe ?? "").ToLowerInvariant();
 
             foreach (ProcGroup g in Groups)
             {
                 if (g.Items.Count == 0) continue;
+                // 扫描阶段已过滤系统进程，这里再兜一次，防止旧配置里残留系统进程的规则
+                if (!g.Limitable) continue;
                 if (ProtectedProcesses.IsProtected(g.Key)) continue;
 
                 // 前台程序（正在玩的游戏、正在用的软件）永远不动
@@ -213,10 +252,10 @@ namespace MemoryGuard
                 long limit = Config.LimitFor(g.Key);
                 if (g.WorkingMB <= limit) continue;   // 未超限，完全不打扰
 
-                // 冷却：刚压过的先等一会儿，防止反复换入换出
-                DateTime last;
-                if (_lastTrim.TryGetValue(g.Key, out last) &&
-                    (DateTime.Now - last).TotalSeconds < TrimCooldownSeconds)
+                // 退避：压过一次就等，绝不每几秒重压。这是「飞书变卡」的根因——
+                // 一个几百 MB 的软件压到 100 MB 后必然重新加载，反复压会让它一直从硬盘读页面。
+                DateTime next;
+                if (_nextTrim.TryGetValue(g.Key, out next) && DateTime.Now < next)
                 {
                     groups++;   // 仍算在被限制的范围内，只是这轮不重复压缩
                     foreach (PidInfo it in g.Items) _limitedPids.Add(it.Pid);
@@ -226,7 +265,7 @@ namespace MemoryGuard
                 long before = g.WorkingMB;
                 int t = Limiter.ApplyGroup(g, Config.UseEcoQos, Config.LowerPriority);
                 trimmedCount += t;
-                _lastTrim[g.Key] = DateTime.Now;
+                if (t > 0) names.Add(g.Name);
 
                 foreach (PidInfo it in g.Items) _limitedPids.Add(it.Pid);
 
@@ -241,6 +280,12 @@ namespace MemoryGuard
                     catch { }
                 }
                 savedTotal += Math.Max(0, before - after);
+
+                // 压完还远超上限，说明这个软件确实需要那么多内存，长期退避；
+                // 压得下去的，按常规间隔再看一次。
+                _nextTrim[g.Key] = DateTime.Now.AddSeconds(
+                    after > limit ? BackoffStuckSeconds : BackoffNormalSeconds);
+
                 groups++;
             }
 
@@ -249,11 +294,21 @@ namespace MemoryGuard
             LimitedGroupCount = groups;
             LimitedSavedMB = savedTotal;
 
-            // 只在真正压缩了内存时写日志
+            // 只在真正压缩了内存时写日志，并带上软件名，方便事后核对压的是谁
             if (trimmedCount > 0)
             {
-                LastMessage = string.Format("{0} 限制 {1} 个软件，压缩 {2} 个进程，释放约 {3} MB",
-                    DateTime.Now.ToString("HH:mm:ss"), groups, trimmedCount, savedTotal);
+                StringBuilder who = new StringBuilder();
+                int show = Math.Min(names.Count, 6);
+                for (int i = 0; i < show; i++)
+                {
+                    if (i > 0) who.Append('、');
+                    who.Append(names[i]);
+                }
+                if (names.Count > show) who.Append(" 等");
+
+                LastMessage = string.Format("{0} 限制 {1} 个软件，压缩 {2} 个进程，释放约 {3} MB{4}",
+                    DateTime.Now.ToString("HH:mm:ss"), groups, trimmedCount, savedTotal,
+                    who.Length > 0 ? "（" + who + "）" : "");
             }
         }
 
@@ -271,7 +326,8 @@ namespace MemoryGuard
             LastMessage = string.Format("{0} 解除限制，恢复 {1} 个进程",
                 DateTime.Now.ToString("HH:mm:ss"), _limitedPids.Count);
             _limitedPids.Clear();
-            _lastTrim.Clear();
+            _nextTrim.Clear();
+            _manualHold = DateTime.MinValue;
 
             LimitingActive = false;
             LimitedGroupCount = 0;

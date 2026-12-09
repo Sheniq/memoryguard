@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -132,6 +133,38 @@ namespace MemoryGuard
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+
+        // ---------- 窗口枚举（一次遍历，给进程分层用） ----------
+        public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr l);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern int GetWindowTextLength(IntPtr h);
+
+        /// <summary>
+        /// 一次枚举所有顶层窗口，返回「有可见标题窗口」的进程 ID 集合。
+        /// 按任务管理器的方式区分「应用」和「后台进程」就靠这个。
+        /// </summary>
+        public static HashSet<int> PidsWithVisibleWindow()
+        {
+            HashSet<int> set = new HashSet<int>();
+            try
+            {
+                EnumWindows(delegate (IntPtr h, IntPtr l)
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    if (GetWindowTextLength(h) == 0) return true;
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid != 0) set.Add((int)pid);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return set;
+        }
 
         // ---------- 封装 ----------
 

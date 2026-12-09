@@ -47,6 +47,10 @@ namespace MemoryGuard
         public List<PidInfo> Items = new List<PidInfo>();
         public long WorkingMB = 0;
         public long PrivateMB = 0;
+        /// <summary>扫描时判定的「可参与限制」标记。系统进程为 false，永不施加限制。</summary>
+        public bool Limitable = true;
+        /// <summary>分层：0=应用（有窗口），1=后台进程，2=Windows 进程（系统，不参与限制）。</summary>
+        public int Category = 1;
 
         public int Count { get { return Items.Count; } }
 
